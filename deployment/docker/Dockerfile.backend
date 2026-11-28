@@ -4,6 +4,9 @@
 FROM eclipse-temurin:25-jdk AS builder
 WORKDIR /build
 
+ARG MAVEN_OPTS="-Xms64m -Xmx320m"
+ENV MAVEN_OPTS=${MAVEN_OPTS}
+
 COPY mvnw pom.xml ./
 COPY .mvn ./.mvn
 RUN sed -i 's/\r$//' mvnw && chmod +x mvnw

@@ -1,0 +1,83 @@
+# =====================================================================
+# Lightweight override for Amazon Linux 2023 on t3.micro (1 GB RAM)
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.micro.yml up -d
+# Note: Requires a 2-3 GB swapfile on t3.micro for full-stack startup.
+# =====================================================================
+
+services:
+  postgres:
+    mem_limit: 192m
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=32MB"
+      - "-c"
+      - "max_connections=30"
+      - "-c"
+      - "work_mem=2MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+    healthcheck:
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  eurekaserver:
+    mem_limit: 256m
+    environment:
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+
+  slotservice:
+    mem_limit: 288m
+    environment:
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  bookingservice:
+    mem_limit: 288m
+    environment:
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  paymentservice:
+    mem_limit: 288m
+    environment:
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  gatewayservice:
+    mem_limit: 256m
+    environment:
+      JAVA_OPTS: "-Xms48m -Xmx128m -XX:MaxMetaspaceSize=96m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    healthcheck:
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 75s
+
+  frontend:
+    mem_limit: 64m
+    healthcheck:
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
