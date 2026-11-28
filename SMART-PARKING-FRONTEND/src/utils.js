@@ -6,5 +6,9 @@ export const asArray = (value) => {
 }
 export const getId = (item) => item?.id ?? item?.slotId ?? item?.bookingId ?? item?.paymentId
 export const fmtDate = (value) => value ? new Date(value).toLocaleString([], {dateStyle:'medium', timeStyle:'short'}) : '—'
-export const fmtMoney = (value) => value == null ? '—' : new Intl.NumberFormat('en-US', {style:'currency', currency:'USD'}).format(value)
+export const fmtMoney = (value) => value == null ? '—' : new Intl.NumberFormat('en-IN', {style:'currency', currency:'INR', maximumFractionDigits:2}).format(Number(value))
 export const isAvailable = (slot) => slot?.available ?? slot?.isAvailable ?? slot?.availability === 'AVAILABLE'
+export const vehicleTypeLabel = (type) => {
+  const map = { CAR: 'Car', BIKE: 'Bike / Two-Wheeler', SUV: 'SUV / MUV', EV: 'EV Charging' }
+  return map[String(type || '').toUpperCase()] || type || '—'
+}

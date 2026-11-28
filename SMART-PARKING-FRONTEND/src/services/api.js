@@ -17,7 +17,7 @@ api.interceptors.response.use(
     }
     const status = error.response?.status
     const messages = {400:'Invalid request. Please check the submitted information.',401:'Session expired or invalid credentials.',404:'The requested record was not found.',409:'This operation conflicts with the current record state.',500:'The server encountered an unexpected error.',503:'Downstream parking service is currently unavailable.'}
-    error.userMessage = messages[status] || error.response?.data?.message || error.message || 'Unable to reach the backend API.'
+    error.userMessage = error.response?.data?.message || messages[status] || error.message || 'Unable to reach the backend API.'
     return Promise.reject(error)
   }
 )
