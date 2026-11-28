@@ -1,0 +1,15 @@
+# Local environment & secrets
+.env
+*.env
+!.env.example
+
+# Terraform state & variable overrides
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/terraform.tfvars.example
+terraform/.terraform.lock.hcl
+
+# Local backup snapshots
+backups/

@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1
+
+# Stage 1: Build Spring Boot service using its own Maven Wrapper (Java 25)
+FROM eclipse-temurin:25-jdk AS builder
+WORKDIR /build
+
+COPY mvnw pom.xml ./
+COPY .mvn ./.mvn
+RUN sed -i 's/\r$//' mvnw && chmod +x mvnw
+
+COPY src ./src
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -B package -DskipTests && \
+    ARTIFACT=$(find target -maxdepth 1 -type f \( -name "*.jar" -o -name "*.war" \) ! -name "*.original" | head -n 1) && \
+    test -n "$ARTIFACT" && \
+    cp "$ARTIFACT" /build/app.jar
+
+# Stage 2: Minimal Java 25 JRE runtime with non-root user
+FROM eclipse-temurin:25-jre
+WORKDIR /app
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --system appgroup && \
+    useradd --system --gid appgroup --create-home appuser
+
+COPY --from=builder --chown=appuser:appgroup /build/app.jar /app/app.jar
+
+USER appuser
+ENTRYPOINT ["sh", "-c", "exec java ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m} -jar /app/app.jar"]

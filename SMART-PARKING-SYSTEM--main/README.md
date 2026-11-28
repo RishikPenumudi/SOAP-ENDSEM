@@ -1,226 +1,241 @@
 # Smart Parking Management System
 
-## 1. Project Introduction
-
-The **Smart Parking Management System** is a Spring Boot and Spring Cloud microservices project for managing parking slots, parking bookings, and simulated parking payments behind a central API Gateway with JWT authentication and Eureka service discovery.
+A microservices-based **Smart Parking Management System** built with **Java 25**, **Spring Boot 4.1.2**, **Spring Cloud**, **Netflix Eureka**, **Spring Cloud Gateway (WebFlux)**, **JWT Authentication**, and **PostgreSQL 18.4**.
 
 ---
 
-## 2. System Architecture
+## 1. System Architecture
+
+All client traffic enters through the **API Gateway** (`http://localhost:8080`), which validates JWT bearer tokens (except public auth endpoints) and routes requests via **Eureka Service Discovery** (`http://localhost:8761`) and **Spring Cloud LoadBalancer** to the downstream microservices.
 
 ```text
-                    +-------------------------------+
-                    |     Client / Postman / UI     |
-                    +---------------+---------------+
-                                    |
-                                    | HTTP + JWT Bearer Token
-                                    v
-                    +-------------------------------+
-                    |    API Gateway (:8080)        |
-                    |   gatewayservice (WebFlux)    |
-                    |   - /api/auth/login (Public)  |
-                    |   - JWT Validation Filter     |
-                    |   - LoadBalancer Routing      |
-                    +--+------------+------------+--+
-                       |            |            |
-       /api/slots/**   |            | /api/bookings/**   | /api/payments/**
-                       v            v            v
-          +----------------+  +----------------+  +----------------+
-          |  Slot Service  |<-|Booking Service |<-|Payment Service |
-          |    (:8081)     |  |    (:8082)     |  |    (:8083)     |
-          +-------+--------+  +-------+--------+  +-------+--------+
-                  |                   |                   |
-                  +-------------------+-------------------+
-                                      |
-                                      v
-                        +---------------------------+
-                        |  PostgreSQL 18 (5432)     |
-                        |  Database: soap-project   |
-                        +---------------------------+
-
-         All 4 services register & discover via Eureka Server (:8761)
+Client / Postman
+       │
+       │  HTTP + JWT Bearer Token
+       ▼
+┌──────────────────────────────────────────┐
+│  API Gateway (gatewayservice :8080)      │
+│  - POST /api/auth/login (Public)         │
+│  - HS256 JWT Verification                │
+│  - Eureka + LoadBalancer Routing         │
+└───────┬────────────────┬─────────────────┘
+        │                │
+        ├────────────────┼──────────────────────┐
+        ▼                ▼                      ▼
+┌──────────────┐  ┌──────────────────┐  ┌───────────────────┐
+│ Slot Service │  │ Booking Service  │  │ Payment Service   │
+│ (:8081)      │◄─┤ (:8082)          │◄─┤ (:8083)           │
+│ /api/slots   │  │ /api/bookings    │  │ /api/payments     │
+└──────┬───────┘  └────────┬─────────┘  └─────────┬─────────┘
+       │                   │                      │
+       └───────────────────┼──────────────────────┘
+                           ▼
+               PostgreSQL 18.4 (`soap-project`)
+                           ▲
+       ┌───────────────────┴──────────────────────┐
+       │  Eureka Discovery Server (:8761)         │
+       │  Registers: SLOTSERVICE, BOOKINGSERVICE, │
+       │  PAYMENTSERVICE, GATEWAYSERVICE          │
+       └──────────────────────────────────────────┘
 ```
 
----
-
-## 3. Microservice Descriptions
-
-| Service | Application Name | Port | Purpose |
-| :--- | :--- | :--- | :--- |
-| **Eureka Server** | `eureka-server` | `8761` | Service registry and discovery server for all microservices. |
-| **Slot Service** | `slotservice` | `8081` | Manages parking slots (`ParkingSlot`) and slot availability. |
-| **Booking Service** | `bookingservice` | `8082` | Creates, retrieves, and cancels bookings (`ParkingBooking`), coordinating slot availability with Slot Service. |
-| **Payment Service** | `paymentservice` | `8083` | Processes **simulated** parking payments (`ParkingPayment`) after verifying an active booking with Booking Service. |
-| **API Gateway** | `gatewayservice` | `8080` | Central entry point, JWT authentication (`/api/auth/login` + Bearer validation), and Eureka load-balanced routing. |
-
----
-
-## 4. Technology Stack
-
-- **Java:** 25
-- **Spring Boot:** 4.1.2
-- **Spring Cloud:** 2025.1.4 (`eurekaserver`, `slotservice`, `bookingservice`, `paymentservice`) / 2025.1.2 (`gatewayservice`)
-- **Service Discovery & Load Balancing:** Netflix Eureka + Spring Cloud LoadBalancer
-- **API Gateway & Security:** Spring Cloud Gateway Server WebFlux + Spring Security OAuth2 Resource Server (HS256 JWT)
-- **Persistence:** Spring Data JPA / Hibernate + PostgreSQL 18.4
-- **Build & Test:** Maven Wrapper (`./mvnw`), JUnit 5, Spring Boot Test, MockMvc, WebTestClient, Mockito
+### Inter-Service Workflows
+1. **Booking Creation (`Booking Service` → `Slot Service`)**:
+   - Validates that the target slot exists (`GET http://slotservice/api/slots/{id}`) and `available == true`.
+   - Saves the booking with status `BOOKED`, then calls `PATCH http://slotservice/api/slots/{id}/availability?available=false`.
+   - If the slot reservation fails, Booking Service runs compensating rollback by deleting the newly created booking record and returning `409`, `502`, or `503`.
+2. **Booking Cancellation (`Booking Service` → `Slot Service`)**:
+   - Rejects already-cancelled bookings (`409 Conflict`).
+   - Restores slot availability (`PATCH http://slotservice/api/slots/{id}/availability?available=true`) **before** persisting `status = "CANCELLED"`. If Slot Service fails or is unreachable, the booking remains `BOOKED`.
+3. **Simulated Payment (`Payment Service` → `Booking Service`)**:
+   - Validates amount (`> 0`) and payment method.
+   - Verifies booking existence and active status (`status == "BOOKED"`) via `GET http://bookingservice/api/bookings/{id}`.
+   - Rejects nonexistent (`404`) or cancelled (`409`) bookings and stores simulated payments with status `SUCCESS`.
 
 ---
 
-## 5. Folder Structure
+## 2. Microservices Overview
+
+| Service | Artifact / Package | Port | Eureka Application Name | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **Eureka Server** | `eurekaserver` (`com.soa`) | `8761` | `EUREKA-SERVER` (standalone) | Service registry and discovery dashboard |
+| **Slot Service** | `slotservice` (`com.soa`) | `8081` | `SLOTSERVICE` | Parking slot CRUD and availability management |
+| **Booking Service** | `bookingservice` (`com.soa`) | `8082` | `BOOKINGSERVICE` | Booking creation, retrieval, and cancellation |
+| **Payment Service** | `paymentservice` (`com.soa`) | `8083` | `PAYMENTSERVICE` | Simulated parking payment recording and lookup |
+| **API Gateway** | `gatewayservice` (`com.soa`) | `8080` | `GATEWAYSERVICE` | Central routing, load balancing, and JWT security |
+
+---
+
+## 3. Technology Stack
+
+- **Language:** Java 25
+- **Frameworks:** Spring Boot `4.1.2`, Spring Cloud `2025.1.4` (`2025.1.2` for Gateway WebFlux)
+- **Service Discovery & Routing:** Spring Cloud Netflix Eureka, Spring Cloud Gateway Server WebFlux, Spring Cloud LoadBalancer
+- **Security:** Spring Security WebFlux + OAuth2 Resource Server JWT (`HS256`)
+- **Database & ORM:** PostgreSQL `18.4`, Spring Data JPA / Hibernate
+- **Build & Test:** Maven Wrapper (`./mvnw`), JUnit 5, Mockito, MockMvc, WebTestClient
+
+---
+
+## 4. Folder Structure
 
 ```text
 SMART-PARKING-SYSTEM--main/
-├── eurekaserver/eurekaserver/        # Eureka Discovery Server (:8761)
-├── slotservice/slotservice/          # Parking Slot Service (:8081)
-├── bookingservice/bookingservice/    # Parking Booking Service (:8082)
-├── paymentservice/paymentservice/    # Simulated Payment Service (:8083)
-├── gatewayservice/gatewayservice/    # Reactive API Gateway & JWT Auth (:8080)
+├── README.md
 ├── postman/
 │   ├── Smart_Parking_Management_System.postman_collection.json
 │   └── Smart_Parking_Local.postman_environment.json
-└── README.md
+├── eurekaserver/eurekaserver/
+├── slotservice/slotservice/
+├── bookingservice/bookingservice/
+├── paymentservice/paymentservice/
+└── gatewayservice/gatewayservice/
 ```
 
 ---
 
-## 6. PostgreSQL Setup
+## 5. PostgreSQL Setup & Configuration
 
-`slotservice`, `bookingservice`, and `paymentservice` persist entities (`parking_slot`, `parking_booking`, `parking_payment`) to PostgreSQL database `soap-project` on `localhost:5432`.
+All three backend services connect to PostgreSQL using JPA/Hibernate (`spring.jpa.hibernate.ddl-auto=update`), preserving existing records across restarts.
 
-If creating the database from scratch:
+### Default Local Configuration
+- **JDBC URL:** `jdbc:postgresql://localhost:5432/soap-project`
+- **Tables (auto-managed by Hibernate):** `parking_slot`, `parking_booking`, `parking_payment`
+- **Configurable Environment Variables:**
+  - `DB_URL` (default: `jdbc:postgresql://localhost:5432/soap-project`)
+  - `DB_USERNAME` (default: `postgres`)
+  - `DB_PASSWORD` (**required** — set via environment variable or git-ignored `application-local.properties`)
+  - `EUREKA_INSTANCE_IP` (default: `127.0.0.1`)
 
+### Safe Local Development Configuration (Without Committing Secrets)
+No database passwords or JWT secrets are hardcoded in `application.properties`. Supply them locally using **either** approach:
+- **Option A — Environment Variables (Terminal or STS Run Configuration):**
+  ```bash
+  export DB_PASSWORD="<your-postgres-password>"
+  export JWT_SECRET="<32+-char-random-secret>"
+  export JWT_DEMO_USERNAME="admin"
+  export JWT_DEMO_PASSWORD="<your-local-demo-password>"
+  ```
+- **Option B — Git-ignored `application-local.properties`:**
+  Each service imports `optional:classpath:application-local.properties,optional:file:./application-local.properties` (ignored by `.gitignore`). Create `application-local.properties` in the service directory (or `src/main/resources/`):
+  - For `slotservice`, `bookingservice`, `paymentservice`:
+    ```properties
+    DB_PASSWORD=<your-postgres-password>
+    ```
+  - For `gatewayservice`:
+    ```properties
+    JWT_SECRET=<32+-char-random-secret>
+    JWT_DEMO_PASSWORD=<your-local-demo-password>
+    ```
+
+### Create Database (If Setting Up a Fresh PostgreSQL Instance)
 ```sql
 CREATE DATABASE "soap-project";
 ```
-
-Default local credentials configured with environment-variable overrides in `application.properties`:
-- `DB_URL` (default: `jdbc:postgresql://localhost:5432/soap-project`)
-- `DB_USERNAME` (default: `postgres`)
-- `DB_PASSWORD` (local dev default configured in `application.properties`; override via `DB_PASSWORD` in non-local environments)
-
-Hibernate uses `spring.jpa.hibernate.ddl-auto=update`, so tables are created/updated automatically and data is preserved across restarts.
-
----
-
-## 7. Application Configuration
-
-All sensitive values support environment variable overrides:
-
-| Variable | Service(s) | Purpose |
-| :--- | :--- | :--- |
-| `DB_URL` | Slot, Booking, Payment | PostgreSQL JDBC URL |
-| `DB_USERNAME` | Slot, Booking, Payment | PostgreSQL username |
-| `DB_PASSWORD` | Slot, Booking, Payment | PostgreSQL password |
-| `JWT_SECRET` | API Gateway | HS256 signing secret (at least 32 characters) |
-| `JWT_DEMO_USERNAME` | API Gateway | Login username (local dev default: `admin`) |
-| `JWT_DEMO_PASSWORD` | API Gateway | Login password (local dev default: `Parking@123`) |
-| `JWT_EXPIRATION_SECONDS` | API Gateway | Token expiry in seconds (default: `3600`) |
-
----
-
-## 8. How to Start Each Service (macOS)
-
-Open 5 terminal tabs/windows from the repository root and run each service in order:
-
+Or from terminal on macOS:
 ```bash
-# Terminal 1 - Eureka Server (8761)
-cd eurekaserver/eurekaserver && chmod +x mvnw && ./mvnw spring-boot:run
-
-# Terminal 2 - Slot Service (8081)
-cd slotservice/slotservice && chmod +x mvnw && ./mvnw spring-boot:run
-
-# Terminal 3 - Booking Service (8082)
-cd bookingservice/bookingservice && chmod +x mvnw && ./mvnw spring-boot:run
-
-# Terminal 4 - Payment Service (8083)
-cd paymentservice/paymentservice && chmod +x mvnw && ./mvnw spring-boot:run
-
-# Terminal 5 - API Gateway (8080)
-cd gatewayservice/gatewayservice && chmod +x mvnw && ./mvnw spring-boot:run
-```
-
-To run automated tests for each service on macOS:
-
-```bash
-./mvnw clean test
+createdb -U postgres soap-project
 ```
 
 ---
 
-## 9. Startup Order
+## 6. Startup Order & Running on macOS
 
-1. **Eureka Server** (`8761`) — wait until dashboard loads.
-2. **Slot Service** (`8081`) — registers as `SLOTSERVICE`.
-3. **Booking Service** (`8082`) — registers as `BOOKINGSERVICE`.
-4. **Payment Service** (`8083`) — registers as `PAYMENTSERVICE`.
-5. **API Gateway** (`8080`) — registers as `GATEWAYSERVICE` and loads routes from Eureka.
+Start the services in the following exact order using separate terminal tabs/windows:
 
----
+1. **Eureka Server (`8761`)**
+   ```bash
+   cd eurekaserver/eurekaserver
+   ./mvnw spring-boot:run
+   ```
+   Verify dashboard at: `http://localhost:8761`
 
-## 10. Eureka Dashboard URL
+2. **Slot Service (`8081`)**
+   ```bash
+   cd slotservice/slotservice
+   ./mvnw spring-boot:run
+   ```
 
-- **Dashboard:** `http://localhost:8761`
-- **Applications API:** `http://localhost:8761/eureka/apps`
+3. **Booking Service (`8082`)**
+   ```bash
+   cd bookingservice/bookingservice
+   ./mvnw spring-boot:run
+   ```
 
----
+4. **Payment Service (`8083`)**
+   ```bash
+   cd paymentservice/paymentservice
+   ./mvnw spring-boot:run
+   ```
 
-## 11. Gateway URL
+5. **API Gateway (`8080`)**
+   ```bash
+   cd gatewayservice/gatewayservice
+   ./mvnw spring-boot:run
+   ```
 
-- **Base URL:** `http://localhost:8080`
-- Configured routes:
-  - `/api/slots/**` -> `lb://SLOTSERVICE`
-  - `/api/bookings/**` -> `lb://BOOKINGSERVICE`
-  - `/api/payments/**` -> `lb://PAYMENTSERVICE`
-
----
-
-## 12. All API Endpoints (via API Gateway `http://localhost:8080`)
-
-| Service | Method | Full URL | Auth Required | Success Status | Error Statuses |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Gateway Auth | `POST` | `http://localhost:8080/api/auth/login` | No (Public) | `200 OK` | `400`, `401` |
-| Slot Service | `POST` | `http://localhost:8080/api/slots` | Yes (Bearer JWT) | `201 Created` | `400`, `401`, `409` |
-| Slot Service | `GET` | `http://localhost:8080/api/slots` | Yes (Bearer JWT) | `200 OK` | `401`, `503` |
-| Slot Service | `GET` | `http://localhost:8080/api/slots/{id}` | Yes (Bearer JWT) | `200 OK` | `401`, `404` |
-| Slot Service | `PUT` | `http://localhost:8080/api/slots/{id}` | Yes (Bearer JWT) | `200 OK` | `400`, `401`, `404`, `409` |
-| Slot Service | `PATCH` | `http://localhost:8080/api/slots/{id}/availability?available=true\|false` | Yes (Bearer JWT) | `200 OK` | `400`, `401`, `404`, `409` |
-| Slot Service | `DELETE` | `http://localhost:8080/api/slots/{id}` | Yes (Bearer JWT) | `204 No Content` | `401`, `404` |
-| Booking Service | `POST` | `http://localhost:8080/api/bookings` | Yes (Bearer JWT) | `201 Created` | `400`, `401`, `404`, `409`, `502`, `503` |
-| Booking Service | `GET` | `http://localhost:8080/api/bookings` | Yes (Bearer JWT) | `200 OK` | `401`, `503` |
-| Booking Service | `GET` | `http://localhost:8080/api/bookings/{id}` | Yes (Bearer JWT) | `200 OK` | `401`, `404` |
-| Booking Service | `PATCH` | `http://localhost:8080/api/bookings/{id}/cancel` | Yes (Bearer JWT) | `200 OK` | `401`, `404`, `409`, `502`, `503` |
-| Payment Service | `POST` | `http://localhost:8080/api/payments` | Yes (Bearer JWT) | `201 Created` | `400`, `401`, `404`, `409`, `502`, `503` |
-| Payment Service | `GET` | `http://localhost:8080/api/payments` | Yes (Bearer JWT) | `200 OK` | `401`, `503` |
-| Payment Service | `GET` | `http://localhost:8080/api/payments/{id}` | Yes (Bearer JWT) | `200 OK` | `401`, `404` |
-| Payment Service | `GET` | `http://localhost:8080/api/payments/booking/{bookingId}` | Yes (Bearer JWT) | `200 OK` | `401` |
+> **Note:** Wait ~30 seconds after all services start so Eureka and Spring Cloud LoadBalancer refresh their service caches.
+> **Gateway URL:** `http://localhost:8080`
+> **Eureka Dashboard:** `http://localhost:8761`
 
 ---
 
-## 13. Sample JSON Requests & Responses
+## 7. JWT Authentication
 
-### Login (`POST /api/auth/login`)
-Request:
+- **Login Endpoint (Public):** `POST http://localhost:8080/api/auth/login`
+- **Required Environment Variables (or `application-local.properties`):**
+  - `JWT_SECRET` (**required**, >= 32 characters for HS256)
+  - `JWT_DEMO_USERNAME` (default: `admin`)
+  - `JWT_DEMO_PASSWORD` (**required**)
+  - `JWT_EXPIRATION_SECONDS` (default: `3600`)
+
+### Login Request & Response
 ```json
+POST http://localhost:8080/api/auth/login
+Content-Type: application/json
+
 {
   "username": "admin",
-  "password": "Parking@123"
+  "password": "<YOUR_CONFIGURED_JWT_DEMO_PASSWORD>"
 }
 ```
 Response (`200 OK`):
 ```json
 {
-  "token": "<JWT_TOKEN>",
+  "token": "<GENERATED_JWT_TOKEN>",
   "tokenType": "Bearer",
   "expiresIn": 3600
 }
 ```
 
-### Create Slot (`POST /api/slots`)
-Request:
+Use the token in all protected requests:
+```http
+Authorization: Bearer <GENERATED_JWT_TOKEN>
+```
+
+---
+
+## 8. Complete API Reference (via Gateway `http://localhost:8080`)
+
+### Authentication (`gatewayservice`)
+| Method | Endpoint | Auth Required | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/auth/login` | No | Authenticate and receive a Bearer JWT |
+
+### Slot Service (`/api/slots/**` → `lb://SLOTSERVICE`)
+| Method | Endpoint | Auth Required | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/slots` | Yes | Create a new parking slot (`201`) |
+| `GET` | `/api/slots` | Yes | Retrieve all parking slots (`200`) |
+| `GET` | `/api/slots/{id}` | Yes | Retrieve a slot by ID (`200` / `404`) |
+| `PUT` | `/api/slots/{id}` | Yes | Update slot number, vehicle type, and availability (`200`) |
+| `PATCH` | `/api/slots/{id}/availability?available=true\|false` | Yes | Update slot availability (`200` / `409` if already unavailable) |
+| `DELETE` | `/api/slots/{id}` | Yes | Delete a parking slot (`204`) |
+
+#### Sample Slot JSON
 ```json
 {
-  "slotNumber": "A-101",
+  "slotNumber": "A101",
   "vehicleType": "CAR",
   "available": true
 }
@@ -228,39 +243,53 @@ Request:
 Response (`201 Created`):
 ```json
 {
-  "id": 1,
-  "slotNumber": "A-101",
+  "id": 2,
+  "slotNumber": "A101",
   "vehicleType": "CAR",
   "available": true
 }
 ```
 
-### Create Booking (`POST /api/bookings`)
-Request:
+### Booking Service (`/api/bookings/**` → `lb://BOOKINGSERVICE`)
+| Method | Endpoint | Auth Required | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/bookings` | Yes | Create a booking for an available slot (`201`) |
+| `GET` | `/api/bookings` | Yes | Retrieve all bookings (`200`) |
+| `GET` | `/api/bookings/{id}` | Yes | Retrieve booking by ID (`200` / `404`) |
+| `PATCH` | `/api/bookings/{id}/cancel` | Yes | Cancel a booking and restore slot availability (`200` / `409`) |
+
+#### Sample Booking JSON
 ```json
 {
-  "slotId": 1,
+  "slotId": 2,
   "vehicleNumber": "AP16AB1234",
-  "ownerName": "Test User"
+  "ownerName": "Rahul Kumar"
 }
 ```
 Response (`201 Created`):
 ```json
 {
-  "id": 1,
-  "slotId": 1,
+  "id": 2,
+  "slotId": 2,
   "vehicleNumber": "AP16AB1234",
-  "ownerName": "Test User",
-  "bookingTime": "2026-11-26T20:00:00",
+  "ownerName": "Rahul Kumar",
+  "bookingTime": "2026-11-26T20:11:03.4646382",
   "status": "BOOKED"
 }
 ```
 
-### Create Simulated Payment (`POST /api/payments`)
-Request:
+### Payment Service (`/api/payments/**` → `lb://PAYMENTSERVICE`)
+| Method | Endpoint | Auth Required | Description |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/payments` | Yes | Create a simulated payment for an active (`BOOKED`) booking (`201`) |
+| `GET` | `/api/payments` | Yes | Retrieve all payments (`200`) |
+| `GET` | `/api/payments/{id}` | Yes | Retrieve payment by ID (`200` / `404`) |
+| `GET` | `/api/payments/booking/{bookingId}` | Yes | Retrieve payments by booking ID (`200`) |
+
+#### Sample Simulated Payment JSON
 ```json
 {
-  "bookingId": 1,
+  "bookingId": 3,
   "amount": 100,
   "paymentMethod": "UPI"
 }
@@ -268,100 +297,69 @@ Request:
 Response (`201 Created`):
 ```json
 {
-  "id": 1,
-  "bookingId": 1,
+  "id": 2,
+  "bookingId": 3,
   "amount": 100.0,
   "paymentMethod": "UPI",
   "status": "SUCCESS",
-  "paymentTime": "2026-11-26T20:01:00"
+  "paymentTime": "2026-11-26T20:11:04.1133242"
 }
 ```
 
-### Error Response Example (`409 Conflict` / `404 Not Found`)
+#### Sample Error Response (`404` / `409` / `400` / `503`)
 ```json
 {
-  "timestamp": "2026-11-26T14:30:00.000+00:00",
-  "path": "/api/bookings",
-  "status": 409,
-  "error": "Conflict",
-  "message": "Parking slot is not available"
+  "timestamp": "2026-11-28T20:16:13.783289200Z",
+  "status": 404,
+  "error": "Not Found",
+  "message": "Booking does not exist",
+  "path": "/api/payments"
 }
 ```
 
 ---
 
-## 14. JWT Authentication Instructions
+## 9. Postman Testing
 
-1. Send `POST http://localhost:8080/api/auth/login` with JSON `{ "username": "admin", "password": "Parking@123" }`.
-2. Copy the returned `token` value.
-3. Add header `Authorization: Bearer <token>` to all `/api/slots/**`, `/api/bookings/**`, and `/api/payments/**` requests.
-4. Requests without a token, with a malformed/invalid token, or with an expired token return `401 Unauthorized`.
-
----
-
-## 15. Postman Testing Instructions
-
-1. Open Postman and import:
-   - Collection: `postman/Smart_Parking_Management_System.postman_collection.json`
-   - Environment: `postman/Smart_Parking_Local.postman_environment.json`
-2. Select the **Smart Parking Local Environment** in the top-right environment dropdown.
-3. Run **1. Authentication & Security -> Login - Valid Credentials** first (its test script automatically saves `token`), or run the entire collection via **Collection Runner**.
+1. Import `postman/Smart_Parking_Management_System.postman_collection.json` into Postman.
+2. Import `postman/Smart_Parking_Local.postman_environment.json` and select **Smart Parking Local Environment**.
+3. Set `demoPassword` in your local Postman environment to match your configured `JWT_DEMO_PASSWORD` (left blank in the exported file so no secrets are committed).
+4. Run the collection using **Collection Runner** (in order `1` → `5`). The Login request automatically stores the returned JWT in `{{token}}` and subsequent requests reuse `Authorization: Bearer {{token}}`.
 
 ---
 
-## 16. Common Errors and Solutions
+## 10. Automated Tests
 
-- **`401 Unauthorized` on Gateway:** Missing, invalid, or expired Bearer token. Re-run `/api/auth/login`.
-- **`503 Service Unavailable` from Gateway or Booking/Payment Service:** Ensure Eureka (`8761`) is running first, wait 15–30 seconds for all services to register and refresh LoadBalancer caches, and confirm the target service is `UP` on `http://localhost:8761`.
-- **PostgreSQL Connection Refused:** Confirm PostgreSQL is running on `localhost:5432`, database `soap-project` exists, and `DB_USERNAME`/`DB_PASSWORD` match.
-- **`409 Conflict` on Booking/Slot/Payment:** Slot is already occupied, booking is already cancelled, slot number already exists, or payment is attempted on a `CANCELLED` booking.
+Run Maven tests in each service directory (macOS):
+```bash
+./mvnw clean test
+```
+*(Requires PostgreSQL running locally on port `5432` for `@SpringBootTest` context tests.)*
+
+### Latest Verified Automated Test Results
+| Service | Command | Tests Run | Failures | Errors | Skipped | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `eurekaserver` | `./mvnw clean package` | 1 | 0 | 0 | 0 | **PASS** |
+| `slotservice` | `./mvnw clean package` | 15 | 0 | 0 | 0 | **PASS** |
+| `bookingservice` | `./mvnw clean package` | 14 | 0 | 0 | 0 | **PASS** |
+| `paymentservice` | `./mvnw clean package` | 12 | 0 | 0 | 0 | **PASS** |
+| `gatewayservice` | `./mvnw clean package` | 9 | 0 | 0 | 0 | **PASS** |
+| **Total** | | **51** | **0** | **0** | **0** | **ALL PASS** |
 
 ---
 
-## 17. Known Limitations
+## 11. Known Limitations
 
-1. **Direct Backend Port Access Bypasses Gateway Security:** JWT authentication is enforced at the API Gateway (`8080`). Direct requests to `http://localhost:8081/api/slots`, `http://localhost:8082/api/bookings`, and `http://localhost:8083/api/payments` bypass Gateway JWT checks because the downstream services do not validate JWTs independently (and inter-service calls use Eureka directly). In production, backend ports should be firewalled behind the Gateway or protected with service-level token validation/mTLS.
-2. **Simulated Payments:** `paymentservice` records simulated payment entries (`SUCCESS`) in PostgreSQL and does **not** integrate with any real payment gateway or transfer real money.
-3. **Demo In-Memory User:** Authentication uses a single configured demo account (`app.jwt.demo-username` / `app.jwt.demo-password`) rather than a user database table.
-4. **Shared Database:** `slotservice`, `bookingservice`, and `paymentservice` currently share the `soap-project` PostgreSQL database (separate tables per service).
+1. **Gateway-Only JWT Enforcement:** JWT authentication is enforced at the **API Gateway** (`8080`). Direct requests to backend service ports (`8081`, `8082`, `8083`) bypass Gateway security and are not independently authenticated. In production, downstream services should either validate JWTs or be isolated on a private network/firewall accessible only from the Gateway.
+2. **Simulated Payments:** Payment Service simulates transactions (`status = "SUCCESS"`) and does not integrate with an external payment processor.
+3. **Shared Database:** `slotservice`, `bookingservice`, and `paymentservice` share the `soap-project` PostgreSQL database (`parking_slot`, `parking_booking`, `parking_payment`) rather than separate database schemas per service.
+4. **Externalized Secrets Required:** `DB_PASSWORD`, `JWT_SECRET`, and `JWT_DEMO_PASSWORD` have no hardcoded fallbacks in `application.properties`; provide them via environment variables, `.env` (for Docker Compose), or a git-ignored `application-local.properties` file.
 
 ---
 
-## 18. Test Results
+## 12. Common Errors & Solutions
 
-### Automated Unit & Integration Tests (`mvnw clean test`)
-- `eurekaserver`: **1 passed, 0 failed**
-- `slotservice`: **15 passed, 0 failed** (Controller MockMvc + Service unit tests + Spring Boot JPA/PostgreSQL 18.4 context load)
-- `bookingservice`: **14 passed, 0 failed** (Controller MockMvc + Service unit/compensation tests + Spring Boot JPA/PostgreSQL 18.4 context load)
-- `paymentservice`: **12 passed, 0 failed** (Controller MockMvc + Service unit tests + Spring Boot JPA/PostgreSQL 18.4 context load)
-- `gatewayservice`: **9 passed, 0 failed** (WebTestClient JWT login, missing/fake/expired/valid token enforcement, OPTIONS preflight, route locator verification)
-
-### Live End-to-End API & Integration Verification (via `http://localhost:8080`)
-All 5 services started cleanly and registered in Eureka (`http://localhost:8761/eureka/apps` reported `SLOTSERVICE`, `BOOKINGSERVICE`, `PAYMENTSERVICE`, and `GATEWAYSERVICE`).
-
-- **Authentication & Security:**
-  - `POST /api/auth/login` (valid `admin` / `Parking@123`): `200 OK` (returned Bearer JWT, `expiresIn: 3600`)
-  - `POST /api/auth/login` (invalid password): `401 Unauthorized`
-  - `GET /api/slots` (no token / fake token / expired token): `401 Unauthorized`
-  - `GET /api/slots` (valid token): `200 OK`
-  - `OPTIONS /api/slots`: `200 OK`
-- **Slot Service (`http://localhost:8080/api/slots`):**
-  - Create slot (`POST`): `201 Created`; blank `slotNumber` (`POST`): `400 Bad Request`; duplicate `slotNumber` (`POST`): `409 Conflict`
-  - Get all slots (`GET`), get by ID (`GET /1`): `200 OK`; nonexistent ID (`GET /999999`): `404 Not Found`
-  - Update slot (`PUT /1`): `200 OK`
-  - Mark unavailable (`PATCH /1/availability?available=false`): `200 OK`; mark already unavailable (`false` again): `409 Conflict`; restore available (`true`): `200 OK`
-  - Delete slot (`DELETE /1`): `204 No Content`
-- **Booking Service (`http://localhost:8080/api/bookings`):**
-  - Book available slot (`POST`): `201 Created` (`status: BOOKED`), slot became `available: false`
-  - Book occupied slot (`POST`): `409 Conflict`; book nonexistent slot (`POST` with `slotId: 999999`): `404 Not Found`
-  - Get all bookings (`GET`), get by ID (`GET /1`): `200 OK`
-  - Cancel booking (`PATCH /1/cancel`): `200 OK` (`status: CANCELLED`), slot restored to `available: true`
-  - Cancel already-cancelled booking (`PATCH /1/cancel`): `409 Conflict`
-- **Payment Service (`http://localhost:8080/api/payments`):**
-  - Simulated payment for `BOOKED` booking (`POST`): `201 Created` (`status: SUCCESS`, `amount: 100.0`, `paymentMethod: UPI`)
-  - Negative amount (`POST` with `amount: -10`): `400 Bad Request`
-  - Nonexistent booking (`POST` with `bookingId: 999999`): `404 Not Found`
-  - Cancelled booking (`POST` after cancellation): `409 Conflict`
-  - Get all (`GET`), get by ID (`GET /1`), get by booking ID (`GET /booking/1`): `200 OK`
-- **Direct Backend Port Security Limitation Verified:**
-  - `GET http://localhost:8081/api/slots`, `GET http://localhost:8082/api/bookings`, `GET http://localhost:8083/api/payments` without JWT all returned `200 OK`, confirming JWT enforcement is at the API Gateway (`8080`) only.
+- **Gateway returns `503 Service Unavailable` right after startup:** Wait 15–30 seconds for Eureka and LoadBalancer caches to refresh, and confirm all 4 client services are `UP` on `http://localhost:8761`.
+- **Gateway returns `503` after Wi-Fi/network switch:** Services register with `eureka.instance.ip-address=${EUREKA_INSTANCE_IP:127.0.0.1}` so local IP changes do not break routing.
+- **`401 Unauthorized` on API calls:** Ensure `Authorization: Bearer <token>` is present, not expired (`3600s` TTL), and obtained from `POST http://localhost:8080/api/auth/login`.
+- **PostgreSQL connection error on startup:** Ensure PostgreSQL 18 is running on port `5432` and the `soap-project` database exists.

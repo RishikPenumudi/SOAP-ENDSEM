@@ -1,0 +1,42 @@
+# Node / Frontend build artifacts
+**/node_modules/
+**/dist/
+npm-debug.log*
+yarn-error.log*
+
+# Maven / Java build outputs
+**/target/
+*.class
+*.log
+
+# Environment & Secret files
+.env
+.env.*
+!.env.example
+**/application-local.properties
+**/application-local.yml
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+credentials.json
+
+# Terraform state & local variable overrides
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!terraform.tfvars.example
+.terraform.lock.hcl
+
+# Deployment local backups
+deployment/backups/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.swp
+*~

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Smart Parking Management System - Complete API Testing",
-    "description": "End-to-end API, security, negative, and inter-service integration tests routed through the Spring Cloud API Gateway (http://localhost:8080). Set demoPassword in your Postman environment to Parking@123 (for local dev only) before running.",
+    "description": "End-to-end API, security, negative, and inter-service integration tests routed through the Spring Cloud API Gateway (http://localhost:8080). Set demoPassword in your Postman environment to match your configured JWT_DEMO_PASSWORD before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [

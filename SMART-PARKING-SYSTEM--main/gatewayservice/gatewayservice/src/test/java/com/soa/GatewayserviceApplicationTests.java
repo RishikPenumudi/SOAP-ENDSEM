@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,12 +19,25 @@ import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "eureka.client.enabled=false")
 class GatewayserviceApplicationTests {
+
+    private static final String TEST_SIGNING_KEY = UUID.randomUUID().toString() + UUID.randomUUID();
+    private static final String TEST_USER = "test-admin";
+    private static final String TEST_CREDENTIAL = "test-" + UUID.randomUUID();
+
+    @DynamicPropertySource
+    static void configureTestProperties(DynamicPropertyRegistry registry) {
+        registry.add("JWT_SECRET", () -> TEST_SIGNING_KEY);
+        registry.add("JWT_DEMO_USERNAME", () -> TEST_USER);
+        registry.add("JWT_DEMO_PASSWORD", () -> TEST_CREDENTIAL);
+    }
 
     @LocalServerPort
     private int port;
@@ -62,7 +76,7 @@ class GatewayserviceApplicationTests {
         webTestClient.post()
                 .uri("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("username", "admin", "password", "Parking@123"))
+                .bodyValue(Map.of("username", TEST_USER, "password", TEST_CREDENTIAL))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
@@ -76,7 +90,7 @@ class GatewayserviceApplicationTests {
         webTestClient.post()
                 .uri("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .bodyValue(Map.of("username", "admin", "password", "wrong"))
+                .bodyValue(Map.of("username", TEST_USER, "password", "invalid-attempt"))
                 .exchange()
                 .expectStatus().isUnauthorized();
     }

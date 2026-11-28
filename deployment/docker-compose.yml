@@ -1,0 +1,199 @@
+name: smart-parking
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: smart-parking-postgres
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-soap-project}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-soap-project}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  eurekaserver:
+    build:
+      context: ../SMART-PARKING-SYSTEM--main/eurekaserver/eurekaserver
+      dockerfile: ../../../deployment/docker/Dockerfile.backend
+    container_name: smart-parking-eureka
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m}
+      SPRING_APPLICATION_JSON: '{"eureka":{"instance":{"hostname":"eurekaserver"},"client":{"service-url":{"defaultZone":"http://eurekaserver:8761/eureka/"}}}}'
+    expose:
+      - "8761"
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8761/eureka/apps"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  slotservice:
+    build:
+      context: ../SMART-PARKING-SYSTEM--main/slotservice/slotservice
+      dockerfile: ../../../deployment/docker/Dockerfile.backend
+    container_name: smart-parking-slot
+    restart: unless-stopped
+    mem_limit: 550m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eurekaserver:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-soap-project}
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"service-url":{"defaultZone":"http://eurekaserver:8761/eureka/"}},"instance":{"prefer-ip-address":false,"hostname":"slotservice","ip-address":"slotservice"}}}'
+    expose:
+      - "8081"
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/api/slots"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  bookingservice:
+    build:
+      context: ../SMART-PARKING-SYSTEM--main/bookingservice/bookingservice
+      dockerfile: ../../../deployment/docker/Dockerfile.backend
+    container_name: smart-parking-booking
+    restart: unless-stopped
+    mem_limit: 550m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eurekaserver:
+        condition: service_healthy
+      slotservice:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-soap-project}
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"service-url":{"defaultZone":"http://eurekaserver:8761/eureka/"}},"instance":{"prefer-ip-address":false,"hostname":"bookingservice","ip-address":"bookingservice"}}}'
+    expose:
+      - "8082"
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/api/bookings"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  paymentservice:
+    build:
+      context: ../SMART-PARKING-SYSTEM--main/paymentservice/paymentservice
+      dockerfile: ../../../deployment/docker/Dockerfile.backend
+    container_name: smart-parking-payment
+    restart: unless-stopped
+    mem_limit: 550m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eurekaserver:
+        condition: service_healthy
+      bookingservice:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m}
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-soap-project}
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"service-url":{"defaultZone":"http://eurekaserver:8761/eureka/"}},"instance":{"prefer-ip-address":false,"hostname":"paymentservice","ip-address":"paymentservice"}}}'
+    expose:
+      - "8083"
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/api/payments"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  gatewayservice:
+    build:
+      context: ../SMART-PARKING-SYSTEM--main/gatewayservice/gatewayservice
+      dockerfile: ../../../deployment/docker/Dockerfile.backend
+    container_name: smart-parking-gateway
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      eurekaserver:
+        condition: service_healthy
+      slotservice:
+        condition: service_healthy
+      bookingservice:
+        condition: service_healthy
+      paymentservice:
+        condition: service_healthy
+    environment:
+      JAVA_OPTS: ${JAVA_OPTS:--Xms128m -Xmx256m -XX:MaxMetaspaceSize=160m}
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"service-url":{"defaultZone":"http://eurekaserver:8761/eureka/"}},"instance":{"prefer-ip-address":false,"hostname":"gatewayservice","ip-address":"gatewayservice"}}}'
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env}
+      JWT_DEMO_USERNAME: ${JWT_DEMO_USERNAME:-admin}
+      JWT_DEMO_PASSWORD: ${JWT_DEMO_PASSWORD:?JWT_DEMO_PASSWORD must be set in .env}
+      JWT_EXPIRATION_SECONDS: ${JWT_EXPIRATION_SECONDS:-3600}
+    expose:
+      - "8080"
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/slots)\" = '401'"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ../SMART-PARKING-FRONTEND
+      dockerfile: ../deployment/docker/Dockerfile.frontend
+    container_name: smart-parking-frontend
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      gatewayservice:
+        condition: service_healthy
+    ports:
+      - "${APP_HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - parking-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  parking-net:
+    driver: bridge
